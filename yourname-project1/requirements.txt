@@ -1,0 +1,27 @@
+# ---------------------------------------------------------------------------
+# This file is intentionally NOT installed via `pip install -r requirements.txt`
+# in docker-compose.yml — that pattern is what broke the environment: it let
+# pip resolve apache-airflow-providers-postgres to a version with no upper
+# bound on apache-airflow, which pulled in Airflow 3.x as a transitive
+# dependency and silently replaced Airflow 2.9.3, deleting the `airflow` CLI.
+#
+# Everything this project's DAGs import — pandas, PyYAML, psycopg2-binary,
+# apache-airflow-providers-postgres — already ships in the
+# apache/airflow:2.9.3-python3.11 base image at compatible versions. No
+# extra packages are required.
+#
+# If a FUTURE dataset's DAG genuinely needs a new package, add it to
+# `_PIP_ADDITIONAL_REQUIREMENTS` in docker-compose.yml instead of here — that
+# uses the base image's own entrypoint, which installs against the correct
+# constraints file for this exact Airflow version and therefore cannot
+# upgrade Airflow itself:
+#
+#   _PIP_ADDITIONAL_REQUIREMENTS: "great-expectations==0.18.0"
+#
+# For a one-off manual install outside Docker (e.g. local venv for testing
+# transform logic against the CSV without spinning up Airflow), install with
+# an explicit constraints file so pip can't touch Airflow's own version:
+#
+#   pip install pandas PyYAML \
+#     --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.9.3/constraints-3.11.txt"
+# ---------------------------------------------------------------------------

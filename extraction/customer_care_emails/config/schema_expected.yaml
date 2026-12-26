@@ -1,0 +1,92 @@
+# ---------------------------------------------------------------------------
+# schema_expected.yaml
+# Schema contract for the customer_care_emails dataset.
+# Used by the Airflow DAG's "validate" task to check the incoming CSV before
+# any transform/load happens, and mirrored by config/create_table.sql.
+# ---------------------------------------------------------------------------
+table: public.customer_care_emails
+primary_key: [id]          # surrogate key — thread_id is NOT unique per row (1 thread = many emails)
+status_column: email_status
+status_done_value: completed
+
+columns:
+  - name: id
+    type: integer
+    nullable: false
+    source: generated        # auto-increment surrogate key, not present in raw CSV
+
+  - name: subject
+    type: text
+    nullable: false
+    source_column: subject
+
+  - name: sender
+    type: text
+    nullable: false
+    source_column: sender
+
+  - name: receiver
+    type: text
+    nullable: false
+    source_column: receiver
+
+  - name: email_timestamp
+    type: timestamptz
+    nullable: false
+    source_column: timestamp   # renamed: "timestamp" is a reserved-ish/ambiguous name
+
+  - name: message_body
+    type: text
+    nullable: false
+    source_column: message_body
+
+  - name: thread_id
+    type: text
+    nullable: false
+    source_column: thread_id
+
+  - name: email_types
+    type: text
+    nullable: false
+    source_column: email_types
+    transform: strip_list_literal   # "['inquiry']" -> "inquiry"
+
+  - name: email_status
+    type: text
+    nullable: false
+    source_column: email_status
+    allowed_values: [ongoing, completed]
+
+  - name: email_criticality
+    type: text
+    nullable: false
+    source_column: email_criticality
+    allowed_values: [low, medium, high]
+
+  - name: product_types
+    type: text
+    nullable: false
+    source_column: product_types
+    transform: strip_list_literal   # "['Mercury Language']" -> "Mercury Language"
+
+  - name: agent_effectivity
+    type: text
+    nullable: false
+    source_column: agent_effectivity
+    allowed_values: [very low, low, medium, high, very high]
+
+  - name: agent_efficiency
+    type: text
+    nullable: false
+    source_column: agent_efficiency
+    allowed_values: [very low, low, medium, high, very high]
+
+  - name: customer_satisfaction
+    type: numeric(6,4)
+    nullable: false
+    source_column: customer_satisfaction
+
+  - name: ingested_at
+    type: timestamptz
+    nullable: false
+    source: generated        # set by the DAG at load time (default now())

@@ -1,0 +1,149 @@
+# ---------------------------------------------------------------------------
+# Dockerized Airflow environment (LocalExecutor) for the
+# CSV -> validate -> transform -> PostgreSQL pipeline (DHAP-34).
+#
+#   docker compose up -d      # start everything
+#   docker compose down       # stop
+#   docker compose down -v    # stop + wipe metadata/dev-target DB volumes
+#
+# UI:  http://localhost:8080  (user: airflow / pass: airflow, from _AIRFLOW_WWW_USER_*)
+#
+# NOTE on extra Python packages: this stack uses Airflow's built-in
+# _PIP_ADDITIONAL_REQUIREMENTS mechanism (below) instead of a custom
+# `pip install -r requirements.txt` command. The base apache/airflow image's
+# entrypoint installs these using the image's OWN matching constraints file,
+# which guarantees pip cannot upgrade apache-airflow itself while resolving
+# them. A hand-rolled `pip install -r requirements.txt` (no --constraint) can
+# silently pull in a newer/incompatible Airflow major version as a transitive
+# dependency of a provider package and break the `airflow` CLI entirely — see
+# the dataset README's troubleshooting table for what that failure looks like.
+# ---------------------------------------------------------------------------
+
+x-airflow-common: &airflow-common
+  image: apache/airflow:2.9.3-python3.11
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: ""
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    # Airflow scans this folder recursively for .py files, so every
+    # dataset's dags/<name>_ingest.py under extraction/ is auto-discovered —
+    # no per-dataset symlink or extra mount needed as new datasets are added.
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/extraction
+    AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # Everything this DAG imports (pandas, PyYAML, psycopg2, the postgres
+    # provider) already ships in the base image at compatible versions —
+    # nothing extra is required. Leave this blank unless a future dataset's
+    # DAG needs a genuinely new package; if you do add one, keep it on ONE
+    # line, space-separated, e.g. "great-expectations==0.18.0".
+    _PIP_ADDITIONAL_REQUIREMENTS: ""
+    # External / dev target Postgres connection, sourced from .env — used by the DAG
+    PG_HOST: ${PG_HOST:-postgres-target}
+    PG_PORT: ${PG_PORT:-5432}
+    PG_DB: ${PG_DB:-analytics}
+    PG_USER: ${PG_USER:-target_user}
+    PG_PASSWORD: ${PG_PASSWORD:-target_pass}
+    PG_SCHEMA: ${PG_SCHEMA:-public}
+    PG_SSLMODE: ${PG_SSLMODE:-disable}
+    STATUS_COLUMN: ${STATUS_COLUMN:-email_status}
+    STATUS_DONE_VALUE: ${STATUS_DONE_VALUE:-completed}
+  volumes:
+    - ../extraction:/opt/airflow/extraction
+    - airflow-logs:/opt/airflow/logs
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on: &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+
+services:
+  # --- Airflow metadata database ---------------------------------------
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 5
+    restart: always
+
+  # --- Local/dev stand-in for the "external" target Postgres -----------
+  # In real dev/testing this simulates the external PG target referenced
+  # by PG_HOST/PG_PORT/etc. Point PG_HOST at a real external DB in prod.
+  postgres-target:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: ${PG_USER:-target_user}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-target_pass}
+      POSTGRES_DB: ${PG_DB:-analytics}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-target-volume:/var/lib/postgresql/data
+      - ../extraction/customer_care_emails/config/create_table.sql:/docker-entrypoint-initdb.d/01_create_table.sql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${PG_USER:-target_user}"]
+      interval: 5s
+      retries: 5
+    restart: always
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username "${_AIRFLOW_WWW_USER_USERNAME:-airflow}" \
+          --password "${_AIRFLOW_WWW_USER_PASSWORD:-airflow}" \
+          --firstname Data \
+          --lastname Engineer \
+          --role Admin \
+          --email admin@example.com || true
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-db-volume:
+  postgres-target-volume:
+  airflow-logs:
